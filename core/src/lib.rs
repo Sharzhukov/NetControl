@@ -72,11 +72,11 @@ impl Settings {
         }
         #[cfg(windows)]
         {
-            return env::var_os("APPDATA")
+            env::var_os("APPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("NetControl")
-                .join("config.toml");
+                .join("config.toml")
         }
         #[cfg(not(windows))]
         {

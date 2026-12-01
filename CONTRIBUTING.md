@@ -22,6 +22,8 @@ The core checks run in CI. The desktop package requires network-fetched Tauri de
 
 ## Issues and pull requests
 
+Fork the repository, create a branch in your fork, and open a pull request against `Sharzhukov/NetControl:main`. The maintainer reviews the changes and merges after the Rust core and desktop checks pass.
+
 Include OS version, Rust version, exact command, and relevant logs. Never attach private network captures, credentials, or personal data. Platform-specific changes should include the required entitlement/driver setup, install/uninstall behavior, and a recovery procedure.
 
 ## Reporting vulnerabilities
