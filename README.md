@@ -25,18 +25,20 @@ Transparent per-application interception is a separate implementation path, not 
 ## Requirements
 
 - Rust stable toolchain.
-- Desktop UI: Node.js, pnpm, and the platform prerequisites for Tauri 2. Dependencies are not vendored.
+- Desktop UI: Node.js 24 (the version used in CI), pnpm 11.25.0 (pinned in `package.json`), and the platform prerequisites for Tauri 2. Dependencies are not vendored.
 
 ## Build and run the Rust CLI core
 
 ```sh
-cargo test --workspace --offline
-cargo build --release --offline
+cargo test --workspace --locked
+cargo build --release --locked
 ./target/release/netcontrol init
 ./target/release/netcontrol status
 ./target/release/netcontrol processes
 ./target/release/netcontrol serve 'Unstable call'
 ```
+
+For a first build, Cargo may need to download dependencies. Add `--offline` only after all dependencies are cached. On Windows, run `.\target\release\netcontrol.exe` instead of `./target/release/netcontrol`.
 
 `init` creates the user config file. On macOS/Linux its default path is `~/.config/netcontrol/config.toml`; on Windows it is `%APPDATA%\NetControl\config.toml`. Edit it to add profiles. `serve` stays in the foreground until stopped. To use the proxy, configure a compatible client to use SOCKS5 at `127.0.0.1:1080` (for curl: `curl --socks5-hostname 127.0.0.1:1080 https://example.com`). DNS behavior depends on the client; `--socks5-hostname` sends host names through SOCKS.
 
@@ -44,7 +46,7 @@ cargo build --release --offline
 
 ## Run the desktop application
 
-Install dependencies from the repository root with `pnpm install`. Install the Tauri CLI with `cargo install tauri-cli --locked`, then run `cargo tauri dev`. To create a macOS app bundle, run `cargo tauri build --bundles app`. The desktop window uses Tauri commands to load/save profiles, list processes, and start/stop the proxy. The interface is available for macOS, Windows, and Linux, while native per-app interception remains unavailable. A `.dmg` was not validated because `hdiutil` cannot create disk images in the build environment.
+From the repository root, run `pnpm install --frozen-lockfile --strict-peer-dependencies`, then `pnpm exec tauri dev`. The workspace already depends on the Tauri CLI; no separate global install is needed. To create a macOS app bundle, run `pnpm exec tauri build --bundles app`. The desktop window uses Tauri commands to load/save profiles, list processes, and start/stop the proxy. The interface is available for macOS, Windows, and Linux, while native per-app interception remains unavailable. A `.dmg` was not validated because `hdiutil` cannot create disk images in the build environment.
 
 For the OS-specific build steps and packaging notes, see [docs/BUILDING.md](docs/BUILDING.md).
 
