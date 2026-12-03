@@ -1,0 +1,107 @@
+name: Desktop build artifacts
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/desktop-ci
+      RUST_TARGET: ${{ matrix.target }}
+      BUILD_PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev patchelf
+      - run: pnpm install --frozen-lockfile --strict-peer-dependencies
+      - name: Build Tauri desktop app
+        shell: pwsh
+        run: |
+          [string[]]$bundleArgs = if ($IsMacOS) { @('--bundles', 'app') } else { @('--no-bundle') }
+          pnpm exec tauri build --ci --target $env:RUST_TARGET @bundleArgs -- --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed.' }
+      - name: Verify and archive built application
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:CARGO_TARGET_DIR "$env:RUST_TARGET/release"
+          $stage = New-Item -ItemType Directory -Path 'artifact-stage'
+          $artifacts = New-Item -ItemType Directory -Path 'artifacts'
+          if ($IsMacOS) {
+            $app = Join-Path $release 'bundle/macos/NetControl.app'
+            $binDir = Join-Path $app 'Contents/MacOS'
+            if (!(Test-Path (Join-Path $app 'Contents/Info.plist') -PathType Leaf) -or
+                !(Test-Path $binDir -PathType Container) -or
+                !(Get-ChildItem $binDir -File | Where-Object Length -gt 0)) {
+              throw 'The macOS application bundle is incomplete.'
+            }
+            cp -pR $app $stage.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Copying the app bundle failed.' } -Recurse
+          } else {
+            $suffix = if ($IsWindows) { '.exe' } else { '' }
+            $binary = Join-Path $release "netcontrol-desktop$suffix"
+            if (!(Test-Path $binary -PathType Leaf) -or (Get-Item $binary).Length -eq 0) {
+              throw "No desktop executable at $binary"
+            }
+            if ($IsWindows) {
+              Copy-Item -LiteralPath $binary -Destination $stage.FullName
+            } else {
+              cp -p $binary $stage.FullName
+              if ($LASTEXITCODE -ne 0) { throw 'Copying the executable failed.' }
+            }
+          }
+          Copy-Item -LiteralPath 'LICENSE' -Destination $stage.FullName
+          $file = "netcontrol-$env:BUILD_PLATFORM"
+          if ($IsWindows) {
+            $archive = Join-Path $artifacts.FullName "$file.zip"
+            Compress-Archive -Path "$($stage.FullName)/*" -DestinationPath $archive
+          } else {
+            $archive = Join-Path $artifacts.FullName "$file.tar.gz"
+            tar -czf $archive -C $stage.FullName .
+            if ($LASTEXITCODE -ne 0) { throw 'Archive creation failed.' }
+          }
+          $checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$checksum  $(Split-Path -Leaf $archive)" | Set-Content -Encoding ascii (Join-Path $artifacts.FullName 'SHA256SUMS.txt')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: netcontrol-${{ matrix.platform }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
