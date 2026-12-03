@@ -3,9 +3,21 @@
 **/target/
 **/dist/
 **/.DS_Store
-**/.env*
+.env*
+!.env.example
+!.env.sample
+!.env.template
 *.log
 /outputs/
 /work/
 *.dmg
 /.git-sha256-backup/
+
+# Local tooling and generated package/test output
+.codex/
+.vscode/
+.idea/
+.cache/
+coverage/
+*.pdb
+*.msi
