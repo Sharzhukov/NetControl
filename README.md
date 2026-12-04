@@ -1,52 +1,133 @@
 # NetControl
 
-NetControl is an experimental, local-first network conditioning tool. This repository contains a Rust CLI and TCP SOCKS5 proxy that can add delay, jitter, per-direction throughput limits, and stream-chunk discard for applications that explicitly connect through it.
+NetControl is a local-first network-conditioning tool for testing how applications behave on a bad connection. It offers two independent paths:
 
-**This is an MVP, not a transparent per-application network controller.** It does not capture traffic from running applications, change system proxy settings, install a service, or alter firewall rules. The React screen is wired to the Tauri command bridge for profile selection, editing, process listing, and starting/stopping the local proxy. A macOS `.app` bundle was built and the window/process-list flow were checked on the development Mac.
+- **Per-application packet shaping (Windows).** Selected programs are captured with [WinDivert](https://github.com/basil00/WinDivert) and their packets are delayed, dropped, duplicated or rate-limited in place. Because it works at the IP layer it covers TCP **and UDP**, including call media in Microsoft Teams, Discord and games.
+- **Explicit SOCKS5 proxy (Windows, macOS, Linux).** A loopback `SOCKS5 CONNECT` listener with stream-level conditioning for clients that are configured to use it.
+
+Nothing is redirected, no system proxy settings are changed, no service is installed and no firewall rules are created. Both engines run only while the application is open.
 
 ## What works today
 
-- A SOCKS5 `CONNECT` proxy bound to loopback only (`127.0.0.1:1080` by default), with both CLI and desktop lifecycle controls.
-- TOML profiles with added delay, jitter, throughput cap, and stream-chunk discard.
-- Read-only process listing through the host OS process utility.
-- A process view, an application view grouped by executable/app bundle, and a best-effort filter for processes with established TCP connections.
-- Desktop screens for process discovery/filtering, profiles, quick conditioning, advanced parameters, and platform limitations.
-- Profile validation and persistent user configuration.
-- Rust core unit tests, runnable offline when dependencies are cached.
+- Per-application rules on Windows: match an executable by name (`Teams.exe`), by path, or with `*`/`?` wildcards; first matching rule wins; actions are `shape`, `block` and `bypass`.
+- Real packet-level effects for shaped applications: added latency, jitter, loss, duplication and a per-direction bandwidth cap, applied to TCP and UDP.
+- A SOCKS5 `CONNECT` proxy bound to loopback only (`127.0.0.1:1080` by default), with desktop and CLI lifecycle controls, idle timeout and a connection cap.
+- TOML profiles with validation, plus desktop screens for rules, profiles, quick conditioning, advanced parameters and diagnostics.
+- Read-only process discovery with an application view and an established-TCP snapshot.
+- A desktop UI in Russian and English with persistent light/dark themes: an overview with live packet counters, an applications screen with a per-process rule dropdown, profile cards with inline editing, and a settings screen with driver diagnostics.
+- Windows installers (NSIS setup and MSI, per-machine, Russian and English) with the WinDivert files bundled as resources.
 
-The proxy supports TCP `CONNECT` only. It does not support UDP, transparent capture, application launching, process-to-rule binding, domain/IP allowlists, traffic counters, a privileged service, or emergency reset. The active-connection list is a snapshot of established TCP sockets gathered with `lsof` (macOS), `netstat` (Windows), or `ss` (Linux); permissions can hide processes, UDP is not included, and an established socket does not mean bytes are currently being transferred. The process filter is a name/path heuristic for display only; selecting or filtering a process does not affect its network traffic. A SOCKS5-aware client must be configured explicitly. An app that ignores proxy settings will continue to connect directly.
+## Per-application control on Windows
 
-## Choose a connection method
+Requirements:
 
-NetControl currently supports **explicit SOCKS5 only**: a compatible application must be configured to use `127.0.0.1:1080`. This does not work for applications that do not offer proxy settings, and it does not capture traffic from existing applications automatically. The Applications screen shows system interception as unavailable; it is a future mode and cannot be enabled in this release.
+1. Windows 10 or newer, x64 or x86.
+2. Administrator rights — WinDivert loads a signed kernel driver.
+3. `WinDivert.dll` and `WinDivert64.sys` next to the executable, or in a directory named `windivert`, `resources/windivert`, or pointed to by `NETCONTROL_WINDIVERT_DIR`.
 
-Transparent per-application interception is a separate implementation path, not a toggle over the current proxy. It needs native privileged components and install, signing or approval, and cleanup work on each OS: Apple's Network Extension on macOS, a Windows Filtering Platform callout driver/service on Windows, and privileged cgroup/firewall or eBPF integration on Linux. Process discovery and the disabled UI card do not control traffic.
+Fetch the official release (the script verifies the Authenticode signature):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/fetch-windivert.ps1
+```
+
+Then build and start the desktop app as administrator. The **Applications** screen shows the driver status, lets you pick a profile for each running program and exposes a manual rule field for programs that are not running yet.
+
+To prove the engine works on this machine, run the live check. It asks for elevation, measures `curl.exe` latency without and with a 300 ms rule, prints the engine counters and stops the engine gracefully afterwards:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/verify-shaping.ps1
+```
+
+A passing run on a test machine reported 0.20 s baseline, 2.07 s with the rule and 0.23 s after the stop. The added time is much larger than 2 × 300 ms because the delay applies to every packet, so the TCP and TLS handshakes cost several delayed round trips. The same script is useful after changing the engine: a regression shows up as "packets shaped" staying at zero or as latency not returning to the baseline.
+
+The engine also accepts `--seconds N` and `--stop-file PATH` on the `shape` command, which makes it stop on its own and still deliver the packets it holds.
+
+How packets are matched:
+
+- The engine keeps a socket table from `iphlpapi` (with `netstat -ano` as a fallback) and refreshes it at most once per second, or at once when a flow is unknown.
+- Packets whose owning process cannot be determined are forwarded untouched; they are never shaped at random.
+- Non-first IP fragments and loopback traffic are forwarded untouched.
+- Rules are evaluated in order, so a `bypass` rule placed before a wildcard can exclude an application.
+
+The engine stops as soon as the application exits or interception is stopped. It never installs itself.
+
+## SOCKS5
+
+The proxy supports TCP `CONNECT` only: no UDP ASSOCIATE, no authentication. It refuses to bind to anything other than a loopback address.
+
+```sh
+curl --socks5-hostname 127.0.0.1:1080 https://example.com
+```
+
+Applications that ignore proxy settings (Teams, most Electron apps, games) are **not** affected by SOCKS5; use the Windows packet engine for those.
 
 ## Requirements
 
 - Rust stable toolchain.
-- Desktop UI: Node.js, pnpm, and the platform prerequisites for Tauri 2. Dependencies are not vendored.
+- Desktop UI: Node.js 22+, pnpm 11, and the platform prerequisites for Tauri 2.
+- Windows packet shaping: administrator rights and WinDivert (see above).
 
-## Build and run the Rust CLI core
+## Build and run
 
 ```sh
-cargo test --workspace --offline
-cargo build --release --offline
-./target/release/netcontrol init
-./target/release/netcontrol status
-./target/release/netcontrol processes
-./target/release/netcontrol serve 'Unstable call'
+pnpm install --frozen-lockfile
+pnpm --dir frontend build          # type-check and bundle the UI
+cargo test --workspace             # core unit and integration tests
+cargo build --release              # CLI
+cargo tauri build                  # desktop bundles
 ```
 
-`init` creates the user config file. On macOS/Linux its default path is `~/.config/netcontrol/config.toml`; on Windows it is `%APPDATA%\NetControl\config.toml`. Edit it to add profiles. `serve` stays in the foreground until stopped. To use the proxy, configure a compatible client to use SOCKS5 at `127.0.0.1:1080` (for curl: `curl --socks5-hostname 127.0.0.1:1080 https://example.com`). DNS behavior depends on the client; `--socks5-hostname` sends host names through SOCKS.
+The CLI is a thin front end over the same core:
 
-`NETCONTROL_CONFIG=/path/to/config.toml` overrides the config path.
+```sh
+netcontrol init                    # create the config; refuses to overwrite
+netcontrol status                  # platform, config and rule summary
+netcontrol processes               # list running processes
+netcontrol rules                   # list per-application rules
+netcontrol serve 'Unstable call'   # SOCKS5 in the foreground
+netcontrol shape                   # packet shaping in the foreground (Windows, admin)
+netcontrol doctor                  # diagnose WinDivert and elevation
+```
 
-## Run the desktop application
+Config path: `%APPDATA%\NetControl\config.toml` on Windows, `~/.config/netcontrol/config.toml` elsewhere. `NETCONTROL_CONFIG` overrides it.
 
-Install dependencies from the repository root with `pnpm install`. Install the Tauri CLI with `cargo install tauri-cli --locked`, then run `cargo tauri dev`. To create a macOS app bundle, run `cargo tauri build --bundles app`. The desktop window uses Tauri commands to load/save profiles, list processes, and start/stop the proxy. The interface is available for macOS, Windows, and Linux, while native per-app interception remains unavailable. A `.dmg` was not validated because `hdiutil` cannot create disk images in the build environment.
+## Shaping semantics
 
-For the OS-specific build steps and packaging notes, see [docs/BUILDING.md](docs/BUILDING.md).
+Packet engine (Windows):
+
+- `latency_ms` is added to every packet, netem-style; round-trip time grows by roughly twice the value.
+- `jitter_ms` adds a uniformly distributed 0…N ms on top.
+- `loss_percent` drops whole IP packets; TCP retransmits, so this is real loss.
+- `duplicate_percent` sends a copy of the packet.
+- `max_bytes_per_second` is enforced per direction with a token bucket that delays packets instead of dropping them, which keeps TCP usable.
+
+SOCKS5 proxy:
+
+- `latency_ms` is applied once to the first chunk in each direction; `jitter_ms` is applied per chunk. This is a stream-level approximation, not packet scheduling.
+- `loss_percent` discards TCP stream chunks and can corrupt application protocols. Keep it at 0 unless you are deliberately testing corruption.
+- The listener rejects non-loopback addresses; the proxy is unauthenticated.
+
+## Platform status
+
+| Platform | Per-application shaping | Explicit SOCKS5 | Notes |
+| --- | --- | --- | --- |
+| Windows | Implemented (WinDivert, administrator rights) | Implemented | Covers TCP and UDP, including Teams media |
+| macOS | Not implemented | Implemented | Transparent capture needs a signed Network Extension and Apple entitlements |
+| Linux | Not implemented | Implemented | Needs privileged cgroups plus nftables/eBPF integration |
+
+The UI reads these capabilities from the core and disables controls that the host cannot support. It never pretends that a missing engine is running.
+
+## Repository layout
+
+```text
+core/                Rust core: proxy, packet engine, policy, process discovery, CLI
+core/tests/          End-to-end proxy tests against loopback echo servers
+frontend/            React + TypeScript desktop UI
+src-tauri/           Tauri desktop shell and IPC commands
+scripts/             WinDivert fetch helper
+docs/                Platform notes, build guide, ADRs
+```
 
 ## Author
 
@@ -55,44 +136,11 @@ Created by **Alexander Sharzhukov**.
 - GitHub: [github.com/sharzhukov](https://github.com/sharzhukov)
 - Telegram: [@sharzhukov](https://t.me/sharzhukov)
 - Portfolio: [sharzhukov.com](https://sharzhukov.com)
-- Work: [clashcloud.dev](https://clashcloud.dev)
-
-## Shaping semantics and safety
-
-- Base latency is applied once to the first stream chunk in each direction. Jitter adds a time-derived delay from 0 to the configured maximum on each chunk; it is not a cryptographically random source. This is a stream-level approximation, not packet scheduling.
-- Rate limit is enforced independently in each direction.
-- `loss_percent` discards data chunks in the proxied TCP byte stream. This is **not IP packet loss** and can corrupt application protocols or terminate connections. Keep it at zero unless deliberately testing stream corruption. Real packet loss requires a packet-level network extension/driver.
-- The listener rejects non-loopback addresses to avoid exposing an unauthenticated proxy on the network.
-- The server is intentionally foreground-only. There is no background daemon or privileged helper.
-
-## Platform status
-
-| Platform | Current support | Missing system component for transparent per-app control |
-| --- | --- | --- |
-| macOS | Explicit SOCKS5 client configuration; process listing | Signed Network Extension system extension, Apple-approved entitlement/profile, host integration and user authorization |
-| Windows | Explicit SOCKS5 client configuration; process listing | Privileged Windows Filtering Platform callout driver/service and installer |
-| Linux | Explicit SOCKS5 client configuration; process listing | Privileged cgroup plus nftables/eBPF integration and safe rule cleanup |
-
-The adapters report these limits; they do not claim that native capture is implemented. macOS transparent proxying is possible with Apple's Network Extension APIs, but it requires the system-extension packaging and entitlement path. This source tree does not contain that extension or a signed Developer ID provisioning profile.
-
-## Repository layout
-
-```text
-core/                Portable Rust core and CLI
-frontend/            React + TypeScript desktop UI
-src-tauri/           Tauri desktop shell and IPC commands (separate Cargo project)
-docs/adr/            Architecture decisions
-.github/workflows/   Core CI
-```
-
-## Roadmap
-
-See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md). Next: test desktop proxy lifecycle on a separate local port and add connection counters. Native per-app adapters should be separate, auditable platform projects with dedicated signing and cleanup plans.
 
 ## Contributing and security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), our [Code of Conduct](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before participating. See [CHANGELOG.md](CHANGELOG.md) for project updates and [docs/adr/](docs/adr/) for architecture decisions.
+Read [CONTRIBUTING.md](CONTRIBUTING.md), our [Code of Conduct](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before participating. See [CHANGELOG.md](CHANGELOG.md) and [docs/](docs/) for platform details and architecture decisions.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE). WinDivert is a separate project under the LGPL-3.0/GPL-2.0; it is downloaded at setup time and is not part of this source tree.

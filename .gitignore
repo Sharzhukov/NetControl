@@ -8,3 +8,8 @@
 /outputs/
 /work/
 *.dmg
+*.bak
+.git-sha256-backup/
+src-tauri/windivert/
+src-tauri/resources/windivert/*.dll
+src-tauri/resources/windivert/*.sys

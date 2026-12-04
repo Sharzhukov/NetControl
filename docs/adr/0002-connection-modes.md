@@ -1,6 +1,6 @@
 # ADR 0002: Keep explicit proxy and native interception as separate modes
 
-- Status: Accepted
+- Status: Superseded in part by ADR 0003 (Windows packet engine); the SOCKS5-only rule still applies to macOS and Linux
 - Date: 2026-12-01
 
 ## Context
